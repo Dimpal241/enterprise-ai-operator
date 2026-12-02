@@ -1,1 +1,3 @@
-fastapi\nhttpx\npydantic\n
+fastapi
+httpx
+pydantic

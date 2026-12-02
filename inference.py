@@ -34,7 +34,6 @@ MAPPER_MODEL = os.getenv("MAPPER_MODEL") or "Qwen/Qwen2.5-7B-Instruct"   # Fast 
 HF_TOKEN = os.getenv("HF_TOKEN") or os.getenv("API_KEY")
 
 BENCHMARK = "jira-to-code"
-SUCCESS_SCORE_THRESHOLD = 0.9
 ALL_TASKS = list(JiraToCodeEnv.TASKS.keys())
 MAX_HISTORY_MESSAGES = 30
 MAX_RETRIES = 5
@@ -56,7 +55,7 @@ _MAX_KB_HINTS = 3                      # Maximum number of historical hints to i
 HITL_REQUEST_FILE = "./hitl_request.json"
 HITL_RESPONSE_FILE = "./hitl_response.json"
 HITL_POLL_INTERVAL = 1.5   # seconds between polls
-HITL_TIMEOUT = 300          # seconds before auto-reject
+HITL_TIMEOUT = float(os.getenv("HITL_TIMEOUT", "60"))  # seconds before auto-reject
 
 
 def _get_kb_collection():
@@ -289,6 +288,9 @@ def poll_hitl_response(timeout: float = HITL_TIMEOUT) -> Optional[str]:
                 # Also clean up the request file
                 if os.path.exists(HITL_REQUEST_FILE):
                     os.remove(HITL_REQUEST_FILE)
+                if decision not in ("approved", "rejected"):
+                    print(f"[HITL] Invalid decision '{decision}'; treating as rejection.", flush=True)
+                    return None
                 print(f"[HITL] Human decision received: {decision}", flush=True)
                 return decision
             except Exception as exc:
@@ -308,7 +310,7 @@ def log_start(task: str, env: str, model: str) -> None:
 
 
 def log_step(step: int, action: str, reward: float, done: bool, error: Optional[str]) -> None:
-    error_val = error if error else "null"
+    error_val = (error or "null").replace("\n", " ")[:300]
     done_val = str(done).lower()
     print(
         f"[STEP] step={step} action={action} reward={reward:.2f} "
@@ -371,6 +373,8 @@ def extract_json(raw_text: str) -> dict:
 def parse_action(raw_text: str) -> JiraCodeAction:
     """Parse LLM output into a JiraCodeAction, extracting JSON robustly."""
     action_dict = extract_json(raw_text)
+    if not isinstance(action_dict, dict):
+        raise ValueError("Model response must be a JSON object")
     action_dict.pop("thought", None)
     return JiraCodeAction(**action_dict)
 
@@ -403,7 +407,7 @@ def run_agent_episode(
     client: OpenAI,
     task_name: str,
     extra_hints: str = "",
-    hitl_enabled: bool = True,
+    hitl_enabled: bool = False,
 ) -> tuple:
     """
     Run a full agent episode for one task.
@@ -425,6 +429,8 @@ def run_agent_episode(
     steps_taken = 0
     score = 0.0
     success = False
+    done = False
+    info: dict = {}
 
     log_start(task=task_name, env=BENCHMARK, model=MODEL_NAME)
 
@@ -556,17 +562,16 @@ def run_agent_episode(
             )
 
         score = min(max(sum(rewards), 0.01), 0.99)
-        success = score >= SUCCESS_SCORE_THRESHOLD
 
         # ✅ RESTRUCTURED: HITL Approval Gate — only after successful submit
         # If the agent submitted with all tests passing, pause for final human review
         if env.pending_review is not None and info.get("awaiting_human_review"):
             print("[HITL] Waiting for final human approval of the completed solution…", flush=True)
-            
+
             if hitl_enabled:
-                # Write the diff to disk so Streamlit can display it
+                # Write the diff to disk so the UI can display it
                 write_hitl_request(env.pending_review)
-                # ✅ FIX: Emit a structured log line BEFORE blocking so Streamlit
+                # ✅ FIX: Emit a structured log line BEFORE blocking so a UI
                 # can detect the pending review while the subprocess is still alive.
                 import json as _json
                 pending_payload = _json.dumps(env.pending_review, separators=(",", ":"))
@@ -581,15 +586,17 @@ def run_agent_episode(
             if decision == "approved":
                 approval_action = JiraCodeAction(action_type="human_approved_final")
                 obs, reward, done, info = env.step(approval_action)
-                success = True
                 score = min(max(sum(rewards) + reward, 0.01), 0.99)
                 print("[HITL] Final approval granted. Solution persisted.", flush=True)
             else:
                 rejection_action = JiraCodeAction(action_type="human_rejected_final")
                 obs, reward, done, info = env.step(rejection_action)
-                success = False
                 score = min(max(sum(rewards) + reward, 0.01), 0.99)
                 print("[HITL] Final approval denied. Changes not persisted.", flush=True)
+
+        # Success is tied to the verifiable outcome (approved submission), not to
+        # accumulated shaping rewards, so partial runs cannot be scored as solved.
+        success = bool(info.get("human_approved_final"))
 
     finally:
         env.close()
@@ -612,10 +619,10 @@ def main() -> None:
         ),
     )
     parser.add_argument(
-        "--no-hitl",
+        "--hitl",
         action="store_true",
-        default=False,
-        help="Disable HITL (auto-approve all agent review requests). Useful for batch runs.",
+        default=os.getenv("HITL_ENABLED", "0") == "1",
+        help="Pause for human approval of the final solution. Off by default so batch runs never block.",
     )
     args = parser.parse_args()
 
@@ -642,8 +649,12 @@ def main() -> None:
             tasks.append(random.choice(hards))
 
     print(f"Running tasks: {tasks}", flush=True)
-    hitl_enabled = not args.no_hitl
+    hitl_enabled = args.hitl
     print(f"HITL mode: {'enabled' if hitl_enabled else 'disabled (auto-approve)'}", flush=True)
+
+    if not HF_TOKEN:
+        print("ERROR: HF_TOKEN (or API_KEY) is not set; cannot call the model router.", flush=True)
+        return
 
     client = OpenAI(base_url=API_BASE_URL, api_key=HF_TOKEN)
 

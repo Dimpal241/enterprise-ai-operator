@@ -32,6 +32,7 @@ htmlcov/
 # Local environment files
 .env
 .env.*
+!.env.example
 *.local
 token
 token.*
@@ -53,7 +54,14 @@ walkthrough.md
 72b_eval.txt
 
 # Generated evidence artifacts
-evidence/screenshots/*.png
-memory/_fallback_store.json
+evidence/
+solved_tasks/
+
+# Runtime state (regenerated on demand — do not commit)
+corporate_memory/
+hitl_workspace/
+hitl_request.json
+hitl_response.json
+mock_enterprise/portal/db.json
 
 

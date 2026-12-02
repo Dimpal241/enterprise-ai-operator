@@ -4,6 +4,7 @@ pydantic
 fastapi
 uvicorn
 pytest
+pytest-asyncio
 openai
 python-dotenv
 streamlit>=1.57.0
@@ -18,6 +19,7 @@ pillow
 aiofiles
 jinja2
 httpx
+python-multipart
 
 -r src/jira_to_code/tasks/easy_5/requirements.txt
 -r src/jira_to_code/tasks/hard_7/requirements.txt

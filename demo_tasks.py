@@ -7,6 +7,7 @@ Usage:
 """
 
 import argparse
+import os
 import sys
 import time
 from pathlib import Path
@@ -16,6 +17,9 @@ sys.path.insert(0, str(ROOT_DIR))
 
 from agent.loop import EnterpriseAgentLoop
 from memory.company_kb import index_company_documents
+from tools.api_tools import APICallTool
+
+PORTAL_API_KEY = os.getenv("PORTAL_API_KEY", "dev-portal-key")
 
 DEMO_TASKS = {
     "invoice": {
@@ -63,12 +67,21 @@ def ensure_mock_portal_running():
         time.sleep(1)
 
 
+def reset_portal_ledger() -> None:
+    APICallTool().execute(
+        url="http://127.0.0.1:8001/api/reset",
+        method="POST",
+        headers={"Authorization": f"Bearer {PORTAL_API_KEY}"},
+    )
+
+
 def run_demo(task_name: str = "invoice", auto_approve: bool = True):
     print("=" * 65)
     print("  CENTRALIGN AI OPERATOR: LIVE DEMO RUNNER")
     print("=" * 65)
 
     ensure_mock_portal_running()
+    reset_portal_ledger()
 
     print("\n[1/3] Refreshing Corporate Memory & Vector Indices...")
     index_company_documents()
@@ -80,6 +93,8 @@ def run_demo(task_name: str = "invoice", auto_approve: bool = True):
 
     print(f"\n[2/3] Initiating Demo: {task['title']}")
     print(f"Goal: {task['goal']}\n")
+    if auto_approve:
+        print("[DEMO MODE] HITL gates are auto-approved for this run. Use --require-human for real review.\n")
 
     operator = EnterpriseAgentLoop(max_steps=20)
     final_state = operator.run(
@@ -88,11 +103,12 @@ def run_demo(task_name: str = "invoice", auto_approve: bool = True):
         auto_approve_hitl=auto_approve,
     )
 
+    details = final_state.verification_details or {}
     print("\n[3/3] Execution Summary & Outcome Verification:")
     print(f"  -> Final Status: {final_state.status.value.upper()}")
     print(f"  -> Steps Executed: {final_state.step_count}")
     print(f"  -> Outcome Verified: {final_state.verified}")
-    print(f"  -> Verification Report: {final_state.verification_details.get('details')}")
+    print(f"  -> Verification Report: {details.get('details', final_state.final_summary)}")
 
     if final_state.evidence:
         print(f"  -> Visual Screenshot Proof: {final_state.evidence[-1]}")

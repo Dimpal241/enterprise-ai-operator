@@ -2,8 +2,11 @@
 import json
 import os
 from typing import Any, Dict, List, Optional
+
 from tools.api_tools import APICallTool
 from tools.browser_tools import ReadPageTextTool, ScreenshotTool
+
+DEFAULT_API_BASE = os.getenv("PORTAL_BASE_URL", "http://127.0.0.1:8001")
 
 
 class OutcomeVerifier:
@@ -16,8 +19,26 @@ class OutcomeVerifier:
     3. LLM Judge: Evaluate evidence against original success criteria.
     """
 
-    def __init__(self, api_base: str = "http://127.0.0.1:8001"):
+    def __init__(self, api_base: str = DEFAULT_API_BASE, api_key: Optional[str] = None):
         self.api_base = api_base
+        self.api_key = api_key or os.getenv("PORTAL_API_KEY", "dev-portal-key")
+
+    def _headers(self) -> Dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key}"}
+
+    def _list_invoices(self) -> Optional[List[Dict[str, Any]]]:
+        result = APICallTool().execute(
+            url=f"{self.api_base}/api/invoices",
+            method="GET",
+            headers=self._headers(),
+        )
+        if not (result.success and isinstance(result.output, dict)):
+            return None
+        body = result.output.get("body", {})
+        if isinstance(body, dict):
+            invoices = body.get("invoices", [])
+            return invoices if isinstance(invoices, list) else []
+        return body if isinstance(body, list) else []
 
     def verify_invoice_submission(
         self,
@@ -27,17 +48,17 @@ class OutcomeVerifier:
     ) -> Dict[str, Any]:
         """Verify that an invoice was actually created and logged in the ERP system."""
         # Strategy 1: Direct backend database/API check
-        api_tool = APICallTool()
-        result = api_tool.execute(url=f"{self.api_base}/api/invoices", method="GET")
-
-        if result.success and isinstance(result.output, dict):
-            body = result.output.get("body", {})
-            invoices = body.get("invoices", []) if isinstance(body, dict) else (body if isinstance(body, list) else [])
-
+        invoices = self._list_invoices()
+        if invoices is not None:
             for inv in invoices:
                 vendor_match = inv.get("vendor", "").strip().lower() == expected_vendor.strip().lower()
-                amount_match = abs(float(inv.get("amount", 0.0)) - float(expected_amount)) < 0.05
-                po_match = True if not po_number else (inv.get("po_number", "").strip().lower() == po_number.strip().lower())
+                try:
+                    amount_match = abs(float(inv.get("amount", 0.0)) - float(expected_amount)) < 0.05
+                except (TypeError, ValueError):
+                    amount_match = False
+                po_match = True if not po_number else (
+                    inv.get("po_number", "").strip().lower() == po_number.strip().lower()
+                )
 
                 if vendor_match and amount_match and po_match:
                     return {
@@ -45,23 +66,33 @@ class OutcomeVerifier:
                         "method": "database_check",
                         "confidence": 1.0,
                         "evidence": inv,
-                        "details": f"Confirmed invoice #{inv.get('id')} in ERP database for {expected_vendor} (${expected_amount:.2f}). Status: {inv.get('status')}",
+                        "details": (
+                            f"Confirmed invoice #{inv.get('id')} in ERP database for {expected_vendor} "
+                            f"(${expected_amount:,.2f}). Status: {inv.get('status')}"
+                        ),
                     }
 
-        # Strategy 2: Browser DOM check (visual on-screen confirmation)
+        # Strategy 2: Browser DOM check (must show the success banner *and* the exact record)
         page_reader = ReadPageTextTool()
         page_result = page_reader.execute()
 
         if page_result.success:
-            text = page_result.output.lower()
-            if expected_vendor.lower() in text and ("success" in text or "approved" in text or "pending" in text):
+            text = page_result.output
+            lowered = text.lower()
+            success_banner = "invoice processed successfully" in lowered or "success" in lowered
+            vendor_on_page = expected_vendor.lower() in lowered
+            amount_on_page = any(
+                candidate in text
+                for candidate in (f"{expected_amount:,.2f}", f"{expected_amount:.2f}")
+            )
+            if success_banner and vendor_on_page and amount_on_page:
                 shot = ScreenshotTool().execute(label="verification_proof")
                 return {
                     "verified": True,
                     "method": "dom_check",
                     "confidence": 0.9,
                     "evidence": shot.evidence,
-                    "details": f"Found submission confirmation for {expected_vendor} on page.",
+                    "details": f"Found submission confirmation for {expected_vendor} on the page.",
                 }
 
         return {
@@ -69,7 +100,66 @@ class OutcomeVerifier:
             "method": "verification_failed",
             "confidence": 0.0,
             "evidence": None,
-            "details": f"Could not verify submission for vendor '{expected_vendor}' with amount ${expected_amount:.2f}.",
+            "details": (
+                f"Could not verify submission for vendor '{expected_vendor}' "
+                f"with amount ${expected_amount:,.2f}."
+            ),
+        }
+
+    def verify_expense_submissions(self, claims: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Verify every flagged expense claim was logged in the ERP system."""
+        if not claims:
+            return {
+                "verified": True,
+                "method": "expense_audit",
+                "confidence": 1.0,
+                "evidence": None,
+                "details": "No expense claims exceeded the configured limit; nothing required logging.",
+            }
+
+        invoices = self._list_invoices()
+        if invoices is None:
+            return {
+                "verified": False,
+                "method": "expense_audit",
+                "confidence": 0.0,
+                "evidence": None,
+                "details": "Could not reach the ERP API to verify expense claims.",
+            }
+
+        missing = []
+        for claim in claims:
+            claim_id = str(claim.get("claim_id", "")).strip().lower()
+            employee = str(claim.get("employee_name", "")).strip().lower()
+            try:
+                amount = float(str(claim.get("amount", 0)).replace(",", ""))
+            except (TypeError, ValueError):
+                amount = 0.0
+
+            found = any(
+                inv.get("po_number", "").strip().lower() == claim_id
+                and inv.get("vendor", "").strip().lower() == employee
+                and abs(float(inv.get("amount", 0.0)) - amount) < 0.05
+                for inv in invoices
+            )
+            if not found:
+                missing.append(claim.get("claim_id"))
+
+        if missing:
+            return {
+                "verified": False,
+                "method": "expense_audit",
+                "confidence": 0.0,
+                "evidence": None,
+                "details": f"Expense claims missing from the ERP ledger: {', '.join(map(str, missing))}.",
+            }
+
+        return {
+            "verified": True,
+            "method": "expense_audit",
+            "confidence": 1.0,
+            "evidence": claims,
+            "details": f"All {len(claims)} flagged expense claim(s) were logged in the ERP ledger.",
         }
 
     def llm_judge_verification(
@@ -84,12 +174,12 @@ class OutcomeVerifier:
         model_name = os.getenv("MODEL_NAME") or "gpt-4o"
 
         if not api_key or api_key in ("dummy", "test", ""):
-            # Deterministic fallback evaluation based on collected evidence
-            has_evidence = len(evidence) > 0
+            # No model available: do not fabricate success from the mere presence of files.
             return {
-                "achieved": has_evidence,
-                "confidence": 0.95 if has_evidence else 0.2,
-                "reasoning": "Evaluated based on saved artifacts and execution log proof.",
+                "achieved": False,
+                "confidence": 0.0,
+                "reasoning": "No LLM configured; deterministic verification is authoritative.",
+                "judged_by": "fallback",
             }
 
         try:
@@ -117,10 +207,13 @@ Respond ONLY with a JSON object:
                 response_format={"type": "json_object"},
                 temperature=0.0,
             )
-            return json.loads(response.choices[0].message.content or "{}")
+            result = json.loads(response.choices[0].message.content or "{}")
+            result["judged_by"] = "llm"
+            return result
         except Exception as e:
             return {
-                "achieved": len(evidence) > 0,
-                "confidence": 0.8,
-                "reasoning": f"LLM judge unavailable ({e}); validated against physical evidence files.",
+                "achieved": False,
+                "confidence": 0.0,
+                "reasoning": f"LLM judge unavailable ({e}).",
+                "judged_by": "fallback",
             }

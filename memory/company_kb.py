@@ -6,22 +6,62 @@ vendor catalogs, and operational permissions.
 """
 
 from pathlib import Path
+import re
 from typing import Any, Dict, List, Optional
-import chromadb
+
+try:
+    import chromadb
+    _CHROMA_AVAILABLE = True
+except ImportError:
+    chromadb = None
+    _CHROMA_AVAILABLE = False
+
 from tools.base import BaseTool, ToolResult
 
-KB_DIR = "./corporate_memory"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+KB_DIR = str(PROJECT_ROOT / "corporate_memory")
+DEFAULT_DOCS_DIR = str(PROJECT_ROOT / "memory" / "knowledge_base")
 COLLECTION_NAME = "company_knowledge"
 
 
-def get_chroma_client() -> chromadb.PersistentClient:
-    """Return persistent ChromaDB client pointing to KB directory."""
+def get_chroma_client():
+    """Return a persistent ChromaDB client pointing to the KB directory."""
+    if not _CHROMA_AVAILABLE:
+        raise RuntimeError("ChromaDB is not installed; using keyword fallback search.")
     Path(KB_DIR).mkdir(parents=True, exist_ok=True)
     return chromadb.PersistentClient(path=KB_DIR)
 
 
-def index_company_documents(docs_dir: str = "memory/knowledge_base") -> int:
+def _fallback_search(question: str, docs_dir: Path, n_results: int) -> str:
+    """Keyword search used when ChromaDB is unavailable."""
+    terms = [t for t in re.findall(r"[a-z0-9$]+", question.lower()) if len(t) > 2]
+    if not terms:
+        terms = question.lower().split()
+
+    candidates = []
+    for pattern in ("*.md", "*.json"):
+        for path in docs_dir.rglob(pattern):
+            try:
+                text = path.read_text(encoding="utf-8")
+            except Exception:
+                continue
+            lowered = text.lower()
+            score = sum(lowered.count(term) for term in terms)
+            if score:
+                candidates.append((score, text))
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    if not candidates:
+        return "No relevant company policy found."
+    return "\n\n---\n\n".join(text for _, text in candidates[:n_results])
+
+
+def index_company_documents(docs_dir: str = DEFAULT_DOCS_DIR) -> int:
     """Index all company SOPs, markdown policies, and JSON reference catalogs into ChromaDB."""
+    if not _CHROMA_AVAILABLE:
+        print("ChromaDB is not installed; keyword fallback search will be used instead.")
+        return 0
+
     client = get_chroma_client()
     collection = client.get_or_create_collection(name=COLLECTION_NAME)
 
@@ -70,17 +110,24 @@ def index_company_documents(docs_dir: str = "memory/knowledge_base") -> int:
 
 def query_company_policy(question: str, n_results: int = 3) -> str:
     """Query company policies for relevant operational guidance."""
-    client = get_chroma_client()
-    collection = client.get_or_create_collection(name=COLLECTION_NAME)
+    if not _CHROMA_AVAILABLE:
+        return _fallback_search(question, Path(DEFAULT_DOCS_DIR), n_results)
 
-    count = collection.count()
-    if count == 0:
-        index_company_documents()
+    try:
+        client = get_chroma_client()
+        collection = client.get_or_create_collection(name=COLLECTION_NAME)
 
-    n = min(n_results, max(1, collection.count()))
-    results = collection.query(query_texts=[question], n_results=n)
-    docs = results.get("documents", [[]])[0]
-    return "\n\n---\n\n".join(docs) if docs else "No relevant company policy found."
+        count = collection.count()
+        if count == 0:
+            index_company_documents()
+
+        n = min(n_results, max(1, collection.count()))
+        results = collection.query(query_texts=[question], n_results=n)
+        docs = results.get("documents", [[]])[0]
+        return "\n\n---\n\n".join(docs) if docs else "No relevant company policy found."
+    except Exception as exc:
+        print(f"Policy vector search failed ({exc}); using keyword fallback.")
+        return _fallback_search(question, Path(DEFAULT_DOCS_DIR), n_results)
 
 
 class PolicyQueryTool(BaseTool):

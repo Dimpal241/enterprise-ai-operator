@@ -1,12 +1,13 @@
 # tools/browser_tools.py
 import os
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from tools.base import BaseTool, ToolResult
 
-EVIDENCE_DIR = Path("evidence/screenshots")
+EVIDENCE_DIR = Path(__file__).resolve().parent.parent / "evidence" / "screenshots"
 
 
 class BrowserSession:
@@ -17,65 +18,71 @@ class BrowserSession:
     """
 
     _instance: Optional["BrowserSession"] = None
+    _instance_lock = threading.Lock()
 
     def __init__(self):
         self._playwright = None
         self._browser = None
         self._page = None
+        self._lock = threading.RLock()
 
     @classmethod
     def get_instance(cls) -> "BrowserSession":
-        if cls._instance is None:
-            cls._instance = cls()
+        with cls._instance_lock:
+            if cls._instance is None:
+                cls._instance = cls()
         return cls._instance
 
     def start(self, headless: bool = True):
         """Starts Playwright and launches Chromium."""
-        if self._page and not self._page.is_closed():
+        with self._lock:
+            if self._page and not self._page.is_closed():
+                return self._page
+
+            from playwright.sync_api import sync_playwright
+
+            if self._playwright is None:
+                self._playwright = sync_playwright().start()
+
+            if self._browser is None:
+                self._browser = self._playwright.chromium.launch(
+                    headless=headless,
+                    args=["--no-sandbox", "--disable-dev-shm-usage"]
+                )
+
+            self._page = self._browser.new_page()
             return self._page
-
-        from playwright.sync_api import sync_playwright
-
-        if self._playwright is None:
-            self._playwright = sync_playwright().start()
-
-        if self._browser is None:
-            self._browser = self._playwright.chromium.launch(
-                headless=headless,
-                args=["--no-sandbox", "--disable-dev-shm-usage"]
-            )
-
-        self._page = self._browser.new_page()
-        return self._page
 
     def get_page(self, headless: bool = True):
         """Returns the active page, starting browser if not already running."""
-        if self._page is None or self._page.is_closed():
-            self.start(headless=headless)
-        return self._page
+        with self._lock:
+            if self._page is None or self._page.is_closed():
+                self.start(headless=headless)
+            return self._page
 
     def stop(self):
         """Closes browser and stops Playwright."""
-        if self._page and not self._page.is_closed():
-            try:
-                self._page.close()
-            except Exception:
-                pass
-            self._page = None
+        with self._lock:
+            if self._page and not self._page.is_closed():
+                try:
+                    self._page.close()
+                except Exception:
+                    pass
+                self._page = None
 
-        if self._browser:
-            try:
-                self._browser.close()
-            except Exception:
-                pass
-            self._browser = None
+            if self._browser:
+                try:
+                    self._browser.close()
+                except Exception:
+                    pass
+                self._browser = None
 
-        if self._playwright:
-            try:
-                self._playwright.stop()
-            except Exception:
-                pass
-            self._playwright = None
+            if self._playwright:
+                try:
+                    self._playwright.stop()
+                except Exception:
+                    pass
+                self._playwright = None
 
 
 class NavigateTool(BaseTool):

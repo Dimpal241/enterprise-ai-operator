@@ -13,6 +13,7 @@ Streamlit Frontend for Autonomous Enterprise AI Operator:
 import datetime
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -164,6 +165,27 @@ def ensure_mock_portal_running():
 
 ensure_mock_portal_running()
 
+PORTAL_API_KEY = os.getenv("PORTAL_API_KEY", "dev-portal-key")
+
+
+def reset_portal_ledger() -> None:
+    from tools.api_tools import APICallTool
+    APICallTool().execute(
+        url="http://127.0.0.1:8001/api/reset",
+        method="POST",
+        headers={"Authorization": f"Bearer {PORTAL_API_KEY}"},
+    )
+
+
+def _run_agent_worker(goal: str, context: str, auto_approve: bool, result_queue: "queue.Queue") -> None:
+    """Runs the agent off the Streamlit script thread so HITL can be answered live."""
+    try:
+        operator = EnterpriseAgentLoop(max_steps=20)
+        state = operator.run(goal=goal, company_context=context, auto_approve_hitl=auto_approve)
+        result_queue.put(("ok", state))
+    except Exception as exc:  # surfaced in the UI instead of silently dying
+        result_queue.put(("error", str(exc)))
+
 
 # ---------------------------------------------------------------------------
 # Session State Initialization
@@ -174,6 +196,12 @@ if "is_running" not in st.session_state:
     st.session_state.is_running = False
 if "execution_logs" not in st.session_state:
     st.session_state.execution_logs = []
+if "agent_thread" not in st.session_state:
+    st.session_state.agent_thread = None
+if "agent_error" not in st.session_state:
+    st.session_state.agent_error = None
+if "result_queue" not in st.session_state:
+    st.session_state.result_queue = None
 if "selected_goal" not in st.session_state:
     st.session_state.selected_goal = (
         "There is a pending invoice from Acme Corp in mock_enterprise/data/invoice_acme_corp.pdf. "
@@ -235,9 +263,13 @@ with st.sidebar:
 
     kb_query = st.text_input("Search Company Policies", placeholder="e.g. invoice approval thresholds")
     if kb_query:
-        policy_result = query_company_policy(kb_query, n_results=2)
-        st.markdown("**Retrieved Policy Guidance:**")
-        st.info(policy_result[:600] + ("..." if len(policy_result) > 600 else ""))
+        try:
+            policy_result = query_company_policy(kb_query, n_results=2)
+        except Exception as exc:
+            st.warning(f"Policy search unavailable: {exc}")
+        else:
+            st.markdown("**Retrieved Policy Guidance:**")
+            st.info(policy_result[:600] + ("..." if len(policy_result) > 600 else ""))
 
     st.markdown("---")
     st.markdown("### 📑 Policy Documents")
@@ -249,8 +281,7 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("### ⚙️ Quick Actions")
     if st.button("🔄 Reset Portal DB", use_container_width=True):
-        from tools import APICallTool
-        APICallTool().execute(url="http://127.0.0.1:8001/api/reset", method="POST")
+        reset_portal_ledger()
         st.success("Ledger reset to baseline!")
 
     if st.button("🗑️ Clear Screenshots", use_container_width=True):
@@ -311,35 +342,45 @@ with left_col:
 
     col_btn1, col_btn2 = st.columns([1, 1])
     with col_btn1:
-        run_btn = st.button("🚀 Execute Business Goal", type="primary", use_container_width=True)
-    with col_btn2:
-        auto_hitl = st.checkbox("Auto-Approve HITL Gates (Fast Demo)", value=True)
-
-    # -----------------------------------------------------------------------
-    # Agent Execution Trigger
-    # -----------------------------------------------------------------------
-    if run_btn:
-        st.session_state.is_running = True
-        st.session_state.execution_logs = []
-        progress_bar = st.progress(0, text="Initializing Enterprise AI Operator...")
-
-        operator = EnterpriseAgentLoop(max_steps=20)
-        time.sleep(0.5)
-
-        progress_bar.progress(25, text="Decomposing goal into structured execution plan...")
-        time.sleep(0.5)
-
-        progress_bar.progress(50, text="Executing tools (browser, PDF parsing, policy checks)...")
-        final_state = operator.run(
-            goal=goal_input,
-            company_context="Acme Corp is an active approved vendor. Threshold for review is $2000.",
-            auto_approve_hitl=auto_hitl,
+        run_btn = st.button(
+            "🚀 Execute Business Goal",
+            type="primary",
+            use_container_width=True,
+            disabled=st.session_state.is_running,
         )
+    with col_btn2:
+        auto_hitl = st.checkbox("Auto-Approve HITL Gates (Fast Demo)", value=False)
 
-        progress_bar.progress(100, text="Execution completed & verified!")
-        st.session_state.agent_state = final_state
-        st.session_state.is_running = False
+    # -----------------------------------------------------------------------
+    # Agent Execution Trigger (background thread so HITL stays interactive)
+    # -----------------------------------------------------------------------
+    if run_btn and not st.session_state.is_running:
+        reset_portal_ledger()
+        st.session_state.execution_logs = []
+        st.session_state.agent_state = None
+        st.session_state.agent_error = None
+        st.session_state.is_running = True
+        result_queue: "queue.Queue" = queue.Queue()
+        st.session_state.result_queue = result_queue
+
+        if "Scenario C" in scenario:
+            company_context = "Standard department expense limit is $500.00 without prior executive sign-off."
+        else:
+            company_context = "Acme Corp and Beta Technologies Ltd are approved vendors. Spend approval threshold: $2,000."
+
+        thread = threading.Thread(
+            target=_run_agent_worker,
+            args=(goal_input, company_context, auto_hitl, result_queue),
+            daemon=True,
+        )
+        st.session_state.agent_thread = thread
+        thread.start()
         st.rerun()
+
+    if st.session_state.is_running:
+        st.info("Agent is running in the background. Pending human reviews appear below and can be answered live.")
+    if st.session_state.agent_error:
+        st.error(f"Agent run failed: {st.session_state.agent_error}")
 
     # -----------------------------------------------------------------------
     # Panel 2: Human-in-the-Loop (HITL) Approval Center
@@ -488,3 +529,21 @@ with right_col:
             """,
             unsafe_allow_html=True,
         )
+
+# ---------------------------------------------------------------------------
+# Background run polling — kept last so the HITL panel stays interactive
+# ---------------------------------------------------------------------------
+if st.session_state.is_running and st.session_state.result_queue is not None:
+    try:
+        kind, payload = st.session_state.result_queue.get(timeout=1)
+    except queue.Empty:
+        st.rerun()
+
+    if kind == "ok":
+        st.session_state.agent_state = payload
+        st.session_state.agent_error = None
+    else:
+        st.session_state.agent_error = str(payload)
+    st.session_state.is_running = False
+    st.session_state.agent_thread = None
+    st.rerun()

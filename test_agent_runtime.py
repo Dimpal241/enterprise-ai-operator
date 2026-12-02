@@ -5,6 +5,7 @@ Run with:
     .\.venv\Scripts\python test_agent_runtime.py
 """
 
+import os
 import sys
 import time
 import threading
@@ -56,6 +57,13 @@ def test_phase_3():
     time.sleep(1.5)
 
     try:
+        from tools.api_tools import APICallTool
+        APICallTool().execute(
+            url="http://127.0.0.1:8001/api/reset",
+            method="POST",
+            headers={"Authorization": f"Bearer {os.getenv('PORTAL_API_KEY', 'dev-portal-key')}"},
+        )
+
         # 4. Run Complete Enterprise Agent Loop
         print("\n[4/4] Executing Enterprise Agent Loop (agent/loop.py)...")
         operator = EnterpriseAgentLoop(max_steps=15)
@@ -71,7 +79,7 @@ def test_phase_3():
 
         print(f"\n  [OK] Agent Status: {final_state.status.value.upper()}")
         print(f"  [OK] Outcome Verified: {final_state.verified}")
-        print(f"  [OK] Verification Details: {final_state.verification_details.get('details')}")
+        print(f"  [OK] Verification Details: {(final_state.verification_details or {}).get('details')}")
         if final_state.evidence:
             print(f"  [OK] Captured Evidence File: {final_state.evidence[-1]}")
 
@@ -80,6 +88,7 @@ def test_phase_3():
 
     finally:
         portal_server.should_exit = True
+        server_thread.join(timeout=5)
 
     print("\n" + "=" * 65)
     print("  RESULT: PHASE 3 AGENT RUNTIME 100% OPERATIONAL & VERIFIED!")

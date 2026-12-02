@@ -26,6 +26,14 @@ RUN uv pip install --system -r pyproject.toml
 COPY openenv.yaml README.md inference.py ./
 COPY src/ ./src/
 COPY server/ ./server/
+COPY agent/ ./agent/
+COPY tools/ ./tools/
+COPY memory/ ./memory/
+COPY hitl/ ./hitl/
+COPY dashboard/ ./dashboard/
+COPY mock_enterprise/ ./mock_enterprise/
+COPY security/ ./security/
+COPY demo_tasks.py ./
 
 # Change ownership to the non-root user
 RUN chown -R appuser:appuser /app

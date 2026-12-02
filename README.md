@@ -157,9 +157,24 @@ streamlit run dashboard/app.py
 # Run Scenario A (Acme Corp Invoice - $4,500.00 with manager approval)
 python demo_tasks.py --task invoice
 
-# Run Scenario B (Beta Ltd Security Audit - $1,800.00 auto-approved)
+# Run Scenario B (Employee expense audit - flags claims above $500)
 python demo_tasks.py --task expense
+
+# Force a real human approval gate instead of demo auto-approval
+python demo_tasks.py --task invoice --require-human
 ```
+
+### 5. Mock ERP Portal & Credentials
+- The portal runs at `http://127.0.0.1:8001` (started automatically by the dashboard or demo runner).
+- Browser login: `agent` / `company123` (cookie-based session).
+- REST endpoints under `/api/*` require `Authorization: Bearer $PORTAL_API_KEY`
+  (default `dev-portal-key`; override it in `.env`).
+- `POST /api/reset` restores the seed ledger.
+- HITL reviews are written to `hitl_workspace/` (gitignored); dashboard runs wait for a
+  real approve/reject decision unless **Auto-Approve HITL Gates** is checked.
+- If ChromaDB is unavailable, policy lookup transparently falls back to keyword search
+  over `memory/knowledge_base/`.
+- Screenshots are saved to `evidence/screenshots/` (gitignored).
 
 ---
 
@@ -196,6 +211,31 @@ python test_hitl.py
 3. **Enterprise Safety Defaults on Timeout**:
    - *Decision*: If an HITL approval request is not answered by a human manager before timeout, the agent defaults to **REJECTION**.
    - *Rationale*: In financial workflows, inaction must never trigger unauthorized fund disbursement.
+
+---
+
+## 🧩 Jira-to-Code OpenEnv Benchmark
+
+This repository also ships the `jira-to-code` OpenEnv environment (`server/`, `src/jira_to_code/`)
+and a reference ReAct agent (`inference.py`).
+
+```powershell
+pip install -e .
+# Run one easy, one medium and one hard task
+python inference.py --tasks easy medium hard
+
+# Opt in to human approval of the final patch (off by default so batch runs never block)
+python inference.py --tasks easy --hitl
+```
+
+- `HITL_ENABLED=1` is equivalent to `--hitl`; `HITL_TIMEOUT` controls the wait (seconds).
+- Tests are read-only for the agent: `write_file` cannot modify `test_*.py` or `conftest.py`.
+- Successful submissions pause for approval and, once approved, the patch is written to
+  `solved_tasks/<task>/` (gitignored). The benchmark fixtures under `src/jira_to_code/tasks/`
+  are never modified.
+- Each fixture ships a `conftest.py` so tests can import the module under repair; every
+  fixture fails before a fix and passes after one.
+- Validate a Hugging Face Space deployment with `./validate-submission.sh <space_url>`.
 
 ---
 

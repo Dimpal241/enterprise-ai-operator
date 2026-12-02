@@ -23,6 +23,8 @@ from tools import (
     APICallTool,
 )
 
+ROOT_DIR = Path(__file__).resolve().parent
+
 def run_verification():
     print("=" * 60)
     print("  PHASE 1 MANUAL VERIFICATION")
@@ -47,7 +49,9 @@ def run_verification():
 
     # 2. Verify Tabular & Document File Parsing
     print("\n[2/4] Testing ReadCSVTool...")
-    with tempfile.NamedTemporaryFile("w", delete=False, suffix=".csv", newline="", encoding="utf-8") as f:
+    with tempfile.NamedTemporaryFile(
+        "w", delete=False, suffix=".csv", newline="", encoding="utf-8", dir=ROOT_DIR
+    ) as f:
         writer = csv.DictWriter(f, fieldnames=["invoice_id", "vendor", "amount"])
         writer.writeheader()
         writer.writerow({"invoice_id": "INV-101", "vendor": "Acme Corp", "amount": "4500.00"})

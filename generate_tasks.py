@@ -25,12 +25,12 @@ TASKS_DEF = {
     "medium_3": {
         "file": "routes.py",
         "code": "from fastapi import FastAPI\nfrom auth import require_auth\napp = FastAPI()\n@app.get('/api/billing')\ndef get_billing():\n    return {'billing': 'data'}\n",
-        "test": "from fastapi.testclient import TestClient\nfrom routes import app\n\ndef test_billing_protected():\n    client = TestClient(app)\n    response = client.get('/api/billing')\n    assert response.status_code == 401\n"
+        "test": "from fastapi.testclient import TestClient\nfrom routes import app\n\ndef test_billing_protected():\n    client = TestClient(app)\n    response = client.get('/api/billing')\n    assert response.status_code == 401\n\ndef test_billing_authorized():\n    client = TestClient(app)\n    response = client.get('/api/billing', headers={'X-API-Key': 'secret-key'})\n    assert response.status_code == 200\n"
     },
     "medium_4": {
         "file": "orm.py",
-        "code": "class User:\n    def __init__(self, id): self.id = id\nclass DB:\n    def get_users(self): return [User(i) for i in range(50)]\n    def get_profile(self, user): return {'profile': 'data'}\n\ndef fetch_user_profiles(db):\n    users = db.get_users()\n    return [db.get_profile(u) for u in users] # N+1 query simulate\n",
-        "test": "from orm import fetch_user_profiles, DB\n\ndef test_fetch_with_join():\n    db = DB()\n    db.get_profile = lambda _: '#FAIL' # simulate strict join mode\n    profiles = fetch_user_profiles(db)\n    assert '#FAIL' not in profiles\n"
+        "code": "class User:\n    def __init__(self, id): self.id = id\nclass DB:\n    def get_users(self): return [User(i) for i in range(50)]\n    def get_profile(self, user): return {'profile': 'data'}\n    def get_profile_list_prefetch(self, users):\n        # Simulates a single JOIN query: profiles are fetched in bulk,\n        # not one round trip per user.\n        return [\n            {\n                'user_id': user.id,\n                'profile': {'profile': 'data'},\n            }\n            for user in users\n        ]\ndef fetch_user_profiles(db):\n    users = db.get_users()\n    return [\n        {\n            'user_id': user.id,\n            'profile': db.get_profile(user),\n        }\n        for user in users\n    ]\n",
+        "test": "from orm import fetch_user_profiles, DB\n\ndef test_fetch_with_join():\n    db = DB()\n    db.get_profile = lambda _: '#FAIL' # simulate strict join mode\n    profiles = fetch_user_profiles(db)\n    assert len(profiles) == 50\n    assert all(item['profile'] != '#FAIL' for item in profiles)\n"
     },
     "medium_5": {
         "file": "validate.py",
@@ -67,7 +67,7 @@ TASKS_DEF = {
     "hard_3": {
         "file": "models.py",
         "code": "import utils\nclass Model: pass\n",
-        "test": "from models import Model\ndef test_model():\n    assert Model() is not None\n"
+        "test": "from models import Model\n\ndef test_model():\n    assert Model() is not None\n\ndef test_shared_logic_extracted_to_base():\n    from base import Model as BaseModel\n    assert BaseModel is Model\n"
     },
     "hard_4": {
         "file": "worker.py",
@@ -91,7 +91,21 @@ TASKS_DEF = {
     }
 }
 
-AUTH_CODE = "def require_auth(fn):\n    return fn\n"
+AUTH_CODE = """from fastapi import Header, HTTPException
+
+API_KEY = "secret-key"
+
+
+def require_auth(fn):
+    \"\"\"Reject requests without a valid X-API-Key header.\"\"\"
+
+    async def wrapper(x_api_key: str = Header(default="")):
+        if x_api_key != API_KEY:
+            raise HTTPException(status_code=401, detail="Unauthorized")
+        return fn()
+
+    return wrapper
+"""
 UTILS_CODE = "import config\n"
 CONFIG_CODE = "import models\n"
 
@@ -112,13 +126,13 @@ def main():
             (task_dir / "utils.py").write_text(UTILS_CODE)
             (task_dir / "config.py").write_text(CONFIG_CODE)
         
-        req_txt = ""
+        req_lines = []
         if task_name in ["easy_5", "medium_3"]:
-            req_txt += "fastapi\\nhttpx\\npydantic\\n"
+            req_lines += ["fastapi", "httpx", "pydantic"]
         if "asyncio" in task_data["test"]:
-            req_txt += "pytest-asyncio\\n"
-        if req_txt:
-            (task_dir / "requirements.txt").write_text(req_txt)
+            req_lines.append("pytest-asyncio")
+        if req_lines:
+            (task_dir / "requirements.txt").write_text("\n".join(req_lines) + "\n")
 
     print("Success")
 

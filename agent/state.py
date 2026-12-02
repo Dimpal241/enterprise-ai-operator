@@ -25,6 +25,7 @@ class AgentState:
     - Dashboard rendering
     """
     goal: str
+    company_context: str = ""
     status: AgentStatus = AgentStatus.IDLE
     step_count: int = 0
     max_steps: int = 25

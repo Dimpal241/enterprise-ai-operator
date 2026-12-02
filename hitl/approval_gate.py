@@ -6,8 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 from tools.base import BaseTool, ToolResult
 
-HITL_DIR = Path("hitl_workspace")
-HITL_DIR.mkdir(exist_ok=True)
+HITL_DIR = Path(__file__).resolve().parent.parent / "hitl_workspace"
 REQUEST_FILE = HITL_DIR / "pending_request.json"
 RESPONSE_FILE = HITL_DIR / "response.json"
 
@@ -27,6 +26,14 @@ def request_approval(request: HITLRequest, timeout_seconds: int = 180) -> Tuple[
     """
     HITL_DIR.mkdir(exist_ok=True)
 
+    # Clear any stale response *before* publishing the new request, so a fast
+    # reviewer answer cannot be deleted by this call.
+    if RESPONSE_FILE.exists():
+        try:
+            RESPONSE_FILE.unlink()
+        except Exception:
+            pass
+
     # Write request for dashboard to display
     payload = {
         "reason": request.reason,
@@ -36,13 +43,6 @@ def request_approval(request: HITLRequest, timeout_seconds: int = 180) -> Tuple[
         "timestamp": time.time(),
     }
     REQUEST_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-
-    # Clear old response
-    if RESPONSE_FILE.exists():
-        try:
-            RESPONSE_FILE.unlink()
-        except Exception:
-            pass
 
     # Wait for response (poll every 1 second)
     start = time.time()
@@ -98,11 +98,7 @@ class HITLTool(BaseTool):
                 risk_level=risk_level,
                 recommended_action=kwargs.get("recommended_action", "Approve pending transaction"),
             )
-            # In headless automated test mode or environment flag, auto-approve with note
-            if "AUTO_APPROVE_TEST" in time.time().__str__() and False:
-                pass
-
-            approved, comment = request_approval(req, timeout_seconds=kwargs.get("timeout_seconds", 30))
+            approved, comment = request_approval(req, timeout_seconds=kwargs.get("timeout_seconds", 180))
             if approved:
                 return ToolResult(
                     tool_name=self.name,

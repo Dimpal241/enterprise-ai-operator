@@ -1,7 +1,23 @@
 # tools/api_tools.py
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
 from tools.base import BaseTool, ToolResult
+
+BLOCKED_HOSTS = {"169.254.169.254", "metadata.google.internal"}
+
+
+def _validate_url(url: str) -> Optional[str]:
+    """Reject non-HTTP(S) targets and cloud metadata endpoints."""
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return f"Invalid URL: '{url}'"
+    if parsed.scheme not in ("http", "https"):
+        return f"Blocked URL scheme '{parsed.scheme}': only http/https are allowed."
+    if (parsed.hostname or "").lower() in BLOCKED_HOSTS:
+        return "Blocked URL: cloud metadata endpoints are not reachable from tools."
+    return None
 
 
 class APICallTool(BaseTool):
@@ -19,6 +35,9 @@ class APICallTool(BaseTool):
         **kwargs
     ) -> ToolResult:
         method = method.upper()
+        url_error = _validate_url(url)
+        if url_error:
+            return ToolResult(tool_name=self.name, success=False, output={}, error=url_error)
         try:
             import httpx
 
@@ -60,7 +79,7 @@ class APICallTool(BaseTool):
                     full_url = f"{url}?{urllib.parse.urlencode(params)}"
 
                 data_bytes = json.dumps(payload).encode("utf-8") if payload else None
-                req_headers = headers or {}
+                req_headers = dict(headers or {})
                 if payload:
                     req_headers["Content-Type"] = "application/json"
 

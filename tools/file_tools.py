@@ -4,13 +4,32 @@ from typing import Any, Dict, Optional
 
 from tools.base import BaseTool, ToolResult
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _resolve_allowed_path(filepath: str) -> Path:
+    """Resolve a path and refuse anything outside the project workspace."""
+    path = Path(filepath).expanduser()
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    resolved = path.resolve()
+    if not resolved.is_relative_to(PROJECT_ROOT):
+        raise PermissionError(
+            f"Access denied: '{filepath}' is outside the project workspace."
+        )
+    return resolved
+
 
 class ReadPDFTool(BaseTool):
     name = "read_pdf"
     description = "Extract text and structured data from a PDF file. Use for invoices, reports, or any PDF document."
 
     def execute(self, filepath: str, **kwargs) -> ToolResult:
-        path = Path(filepath)
+        try:
+            path = _resolve_allowed_path(filepath)
+        except PermissionError as exc:
+            return ToolResult(tool_name=self.name, success=False, output="", error=str(exc))
+
         if not path.exists():
             return ToolResult(
                 tool_name=self.name,
@@ -89,7 +108,11 @@ class ReadCSVTool(BaseTool):
     description = "Read a CSV or Excel file and return structured table records."
 
     def execute(self, filepath: str, **kwargs) -> ToolResult:
-        path = Path(filepath)
+        try:
+            path = _resolve_allowed_path(filepath)
+        except PermissionError as exc:
+            return ToolResult(tool_name=self.name, success=False, output=[], error=str(exc))
+
         if not path.exists():
             return ToolResult(
                 tool_name=self.name,
@@ -116,8 +139,8 @@ class ReadCSVTool(BaseTool):
             # Fallback to standard library csv module
             try:
                 import csv
-                with open(str(path), mode="r", encoding="utf-8-sig") as f:
-                    reader = csv.DictReader(f)
+                with open(str(path), mode="r", encoding="utf-8-sig", newline="") as handle:
+                    reader = csv.DictReader(handle)
                     records = list(reader)
                 return ToolResult(
                     tool_name=self.name,

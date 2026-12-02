@@ -6,6 +6,7 @@
     "codespaces": {
       "openFiles": [
         "README.md",
+        "dashboard/app.py",
         "server/app.py"
       ]
     },
@@ -17,17 +18,27 @@
       ]
     }
   },
-  "updateContentCommand": "[ -f packages.txt ] && sudo apt update && sudo apt upgrade -y && sudo xargs apt install -y <packages.txt; [ -f requirements.txt ] && pip3 install --user -r requirements.txt; pip3 install --user streamlit; echo '✅ Packages installed and Requirements met'",
+  "updateContentCommand": "pip3 install --user -r requirements.txt && sudo python3 -m playwright install --with-deps chromium; echo '✅ Packages installed and requirements met'",
   "postAttachCommand": {
-    "server": "streamlit run server/app.py --server.enableCORS false --server.enableXsrfProtection false"
+    "dashboard": "streamlit run dashboard/app.py --server.port 8501 --server.address 0.0.0.0"
   },
   "portsAttributes": {
     "8501": {
-      "label": "Application",
+      "label": "Operator Dashboard",
       "onAutoForward": "openPreview"
+    },
+    "8001": {
+      "label": "Mock ERP Portal",
+      "onAutoForward": "silent"
+    },
+    "7860": {
+      "label": "OpenEnv Server",
+      "onAutoForward": "silent"
     }
   },
   "forwardPorts": [
-    8501
+    8501,
+    8001,
+    7860
   ]
 }

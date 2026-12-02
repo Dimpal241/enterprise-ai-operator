@@ -6,6 +6,7 @@ Run with:
 """
 
 import os
+import re
 import sys
 import time
 import subprocess
@@ -74,13 +75,28 @@ def test_phase_2():
     server_thread.start()
     time.sleep(1.5)
 
+    api_headers = {"Authorization": f"Bearer {os.getenv('PORTAL_API_KEY', 'dev-portal-key')}"}
+    session = None
+
     try:
-        # Test REST API
+        # Reset the ledger so the test starts from a known baseline
         api_tool = APICallTool()
-        api_res = api_tool.execute(url="http://127.0.0.1:8001/api/invoices", method="GET")
+        reset_res = api_tool.execute(
+            url="http://127.0.0.1:8001/api/reset", method="POST", headers=api_headers
+        )
+        assert reset_res.success, f"Portal reset failed: {reset_res.error}"
+
+        # Test REST API (requires API key)
+        api_res = api_tool.execute(
+            url="http://127.0.0.1:8001/api/invoices", method="GET", headers=api_headers
+        )
         assert api_res.success, f"Portal API failed: {api_res.error}"
         invoices = api_res.output["body"].get("invoices", [])
         print(f"  [OK] Portal REST API healthy. Current queue: {len(invoices)} invoice(s)")
+
+        unauth_res = api_tool.execute(url="http://127.0.0.1:8001/api/invoices", method="GET")
+        assert not unauth_res.success and unauth_res.output.get("status_code") == 401
+        print("  [OK] Unauthenticated API access correctly rejected (401)")
 
         # 4. End-to-End Browser Automation on Portal via Playwright
         print("\n[4/4] Running Playwright End-to-End Portal Automation...")
@@ -125,18 +141,20 @@ def test_phase_2():
         form_text = reader.execute()
         assert "Invoice Processed Successfully" in form_text.output or "INV-" in form_text.output
         assert "PENDING_APPROVAL" in form_text.output
-        print("  [OK] Invoice #INV-101 created with status 'PENDING_APPROVAL' (policy enforced: >= $2,000)")
+        invoice_id = re.search(r"INV-(\d+)", form_text.output)
+        invoice_label = f"INV-{invoice_id.group(1)}" if invoice_id else "INV-<new>"
+        print(f"  [OK] Invoice #{invoice_label} created with status 'PENDING_APPROVAL' (policy enforced: >= $2,000)")
 
         # Step 4.5: Capture Visual Evidence
         shot_res = shot.execute(label="portal_invoice_submitted")
         print(f"  [OK] Captured visual evidence screenshot:")
         print(f"       -> {shot_res.evidence}")
 
-        session.stop()
-
     finally:
-        session.stop()
+        if session is not None:
+            session.stop()
         portal_server.should_exit = True
+        server_thread.join(timeout=5)
 
     print("\n" + "=" * 65)
     print("  RESULT: PHASE 2 MOCK ENTERPRISE ENVIRONMENT 100% OPERATIONAL!")
