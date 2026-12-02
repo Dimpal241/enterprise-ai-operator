@@ -6,8 +6,7 @@
     "codespaces": {
       "openFiles": [
         "README.md",
-        "dashboard/app.py",
-        "server/app.py"
+        "dashboard/app.py"
       ]
     },
     "vscode": {
@@ -30,15 +29,10 @@
     "8001": {
       "label": "Mock ERP Portal",
       "onAutoForward": "silent"
-    },
-    "7860": {
-      "label": "OpenEnv Server",
-      "onAutoForward": "silent"
     }
   },
   "forwardPorts": [
     8501,
-    8001,
-    7860
+    8001
   ]
 }

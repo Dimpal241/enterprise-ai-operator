@@ -85,7 +85,7 @@ The operator operates on a closed **Goal $\to$ Plan $\to$ Execute $\to$ Verify $
 ## 📂 Repository Structure
 
 ```
-ai-ticket-agent/
+enterprise-ai-operator/
 │
 ├── agent/                         # Core Agent Runtime
 │   ├── loop.py                    # Autonomous ReAct loop with tool registry & recovery
@@ -117,11 +117,14 @@ ai-ticket-agent/
 │   └── app.py                     # Operator dashboard UI
 │
 ├── demo_tasks.py                  # Pre-configured demo scenarios
+├── streamlit_app.py               # Streamlit Cloud entry point
 ├── test_tools.py                  # Phase 1 verification suite
 ├── test_enterprise_portal.py      # Phase 2 verification suite
 ├── test_agent_runtime.py          # Phase 3 verification suite
 ├── test_hitl.py                   # Phase 4 verification suite
 ├── requirements.txt               # Project dependencies
+├── packages.txt                   # System Chromium for Streamlit Cloud
+├── Dockerfile                     # Self-hosted Streamlit image
 └── .env.example                   # Environment configuration template
 ```
 
@@ -214,31 +217,5 @@ python test_hitl.py
 
 ---
 
-## 🧩 Jira-to-Code OpenEnv Benchmark
-
-This repository also ships the `jira-to-code` OpenEnv environment (`server/`, `src/jira_to_code/`)
-and a reference ReAct agent (`inference.py`).
-
-```powershell
-pip install -e .
-# Run one easy, one medium and one hard task
-python inference.py --tasks easy medium hard
-
-# Opt in to human approval of the final patch (off by default so batch runs never block)
-python inference.py --tasks easy --hitl
-```
-
-- `HITL_ENABLED=1` is equivalent to `--hitl`; `HITL_TIMEOUT` controls the wait (seconds).
-- Tests are read-only for the agent: `write_file` cannot modify `test_*.py` or `conftest.py`.
-- Successful submissions pause for approval and, once approved, the patch is written to
-  `solved_tasks/<task>/` (gitignored). The benchmark fixtures under `src/jira_to_code/tasks/`
-  are never modified.
-- Each fixture ships a `conftest.py` so tests can import the module under repair; every
-  fixture fails before a fix and passes after one.
-- Validate a Hugging Face Space deployment with `./validate-submission.sh <space_url>`.
-
----
-
 ## ⚖️ License
 MIT License. Developed for the CentrAlign Founding Engineer Technical Evaluation.
-#
