@@ -1,0 +1,11 @@
+openenv-core
+fastapi
+uvicorn
+pydantic
+pytest
+pytest-asyncio
+openai
+python-dotenv
+httpx
+jinja2
+python-multipart

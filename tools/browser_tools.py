@@ -45,10 +45,23 @@ class BrowserSession:
                 self._playwright = sync_playwright().start()
 
             if self._browser is None:
-                self._browser = self._playwright.chromium.launch(
-                    headless=headless,
-                    args=["--no-sandbox", "--disable-dev-shm-usage"]
-                )
+                launch_options: Dict[str, Any] = {
+                    "headless": headless,
+                    "args": ["--no-sandbox", "--disable-dev-shm-usage"],
+                }
+                executable = os.getenv("CHROMIUM_EXECUTABLE")
+                if not executable:
+                    for candidate in (
+                        "/usr/bin/chromium",
+                        "/usr/bin/chromium-browser",
+                        "/usr/bin/google-chrome",
+                    ):
+                        if Path(candidate).exists():
+                            executable = candidate
+                            break
+                if executable:
+                    launch_options["executable_path"] = executable
+                self._browser = self._playwright.chromium.launch(**launch_options)
 
             self._page = self._browser.new_page()
             return self._page
